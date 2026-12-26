@@ -29,6 +29,7 @@ macOS-only fork. Features ported from CokacRemote 1.4.10.
 - `tailremote log [N]` shows recent access-log entries.
 
 ### Fixes
+- **Android tablet keyboards**: Typing works when the tablet browser is in desktop-site mode, and composing text from a physical keyboard reaches the host as it is typed.
 - **Monitor-less Macs**: Creating a virtual display no longer drops the session when macOS removes the placeholder display; capture moves to the main display.
 - **Access log**: Every `session-end` entry now records why the session closed.
 - **Local builds**: `macos/build.sh` signs with a `TailRemote Local Signing` identity when present, so Screen Recording and Accessibility grants can persist across rebuilds.

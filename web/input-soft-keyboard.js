@@ -103,11 +103,10 @@ const imeKeyCodes = new Map([
 ]);
 
 export function isAndroidTouchDevice(touchViewer) {
-  return Boolean(
-    touchViewer &&
-    typeof navigator !== 'undefined' &&
-    /Android/i.test(navigator.userAgent || ''),
-  );
+  if (!touchViewer || typeof navigator === 'undefined') return false;
+  const ua = navigator.userAgent || '';
+  // Android tablets ask for the desktop site by default and then call themselves Linux.
+  return /Android/i.test(ua) || (/Linux (x86_64|aarch64|armv)/i.test(ua) && navigator.maxTouchPoints > 1);
 }
 
 const androidControlKeyCodes = new Map([
@@ -392,7 +391,34 @@ export function installSoftKeyboard({
     softKeyboard.setAttribute?.('inputmode', val);
   }
 
+  // Composing text already sent to the host but still held in the field.
+  let streamed = '';
+
+  function sendText(text) {
+    let chunk = '';
+    for (const character of text) {
+      if (chunk.length + character.length > 1024) {
+        send({ type: 'text', text: chunk });
+        chunk = '';
+      }
+      chunk += character;
+    }
+    if (chunk) send({ type: 'text', text: chunk });
+  }
+
+  // Brings the host from `streamed` to `value`: erase what changed, then type the new tail.
+  function streamText(value) {
+    const before = Array.from(streamed);
+    const after = Array.from(value);
+    let same = 0;
+    while (same < before.length && same < after.length && before[same] === after[same]) same++;
+    for (let i = before.length; i > same; i--) keyTap('Backspace');
+    sendText(after.slice(same).join(''));
+    streamed = value;
+  }
+
   function resetField() {
+    streamed = '';
     softKeyboard.value = spacer;
     if (typeof softKeyboard.setSelectionRange === 'function') {
       softKeyboard.setSelectionRange(1, 1);
@@ -436,7 +462,9 @@ export function installSoftKeyboard({
 
   function flushText() {
     const value = softKeyboard.value.replace(/^\u200b/, '');
-    if (value) {
+    if (streamed) {
+      streamText(value);
+    } else if (value) {
       const mods = latched.size ? modifiers() : 0;
       const shortcut = mods ? resolveSoftShortcut(value, mods) : null;
       if (shortcut) {
@@ -463,15 +491,7 @@ export function installSoftKeyboard({
           keyTap(code, shift);
         }
       } else {
-        let chunk = '';
-        for (const character of value) {
-          if (chunk.length + character.length > 1024) {
-            send({ type: 'text', text: chunk });
-            chunk = '';
-          }
-          chunk += character;
-        }
-        if (chunk) send({ type: 'text', text: chunk });
+        sendText(value);
         if (latched.size) clearLatched?.();
       }
     }
@@ -506,7 +526,14 @@ export function installSoftKeyboard({
     compositionCancelled = false;
   });
   softKeyboard.addEventListener('input', (event) => {
-    if (event.isComposing) return;
+    if (event.isComposing) {
+      // A physical keyboard on Android types through composition and may not commit a word
+      // for a long time, so send it as it is typed. The on-screen keyboard shows its own text.
+      if (androidProxy && !softKbOpen && !compositionCancelled && !latched.size) {
+        streamText(softKeyboard.value.replace(/^\u200b/, ''));
+      }
+      return;
+    }
     if (compositionCancelled) {
       if (event.inputType === 'insertFromComposition' || event.inputType === 'insertCompositionText') {
         resetField();
