@@ -94,6 +94,25 @@ def _read_local_key() -> str | None:
     return None
 
 
+# Session for the Python-side API calls, set when TAILREMOTE_PASSWORD is used.
+_AUTH_SESSION: str | None = None
+
+
+def _http_login(origin: str, password: str) -> str:
+    """Obtain a web session the same way the viewer does (raw password body)."""
+    req = urllib.request.Request(
+        f"{origin}/api/auth/password",
+        data=password.encode("utf-8"),
+        headers={"Content-Type": "text/plain"},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=8.0) as resp:
+        session = json.loads(resp.read().decode("utf-8")).get("session", "")
+    if not (len(session) == 64 and all(c in "0123456789abcdef" for c in session)):
+        raise RuntimeError("Password login did not return a session")
+    return session
+
+
 def _http_json(url: str, *, method: str = "GET", body: dict[str, Any] | None = None, origin: str | None = None) -> dict[str, Any]:
     headers = {"Accept": "application/json"}
     data = None
@@ -101,6 +120,8 @@ def _http_json(url: str, *, method: str = "GET", body: dict[str, Any] | None = N
         local_key = _read_local_key()
         if local_key:
             headers["X-TailRemote-Local"] = local_key
+    if _AUTH_SESSION:
+        headers["X-TailRemote-Session"] = _AUTH_SESSION
     if origin:
         headers["Origin"] = origin
     if body is not None:
@@ -226,6 +247,8 @@ class PageDiagnostics:
     console_errors: list[str] = field(default_factory=list)
     page_errors: list[str] = field(default_factory=list)
     http_errors: list[str] = field(default_factory=list)
+    # Set when a password is used: the first /api/status 401 is the expected sign-in challenge.
+    expect_login: bool = False
     lock: threading.Lock = field(default_factory=threading.Lock)
 
     def handle_event(self, method: str, params: dict[str, Any]) -> None:
@@ -250,7 +273,8 @@ class PageDiagnostics:
             resp = params.get("response") or {}
             status = int(resp.get("status") or 0)
             url = str(resp.get("url") or "")
-            if status >= 400:
+            expected_challenge = self.expect_login and status == 401 and url.endswith("/api/status")
+            if status >= 400 and not expected_challenge:
                 with self.lock:
                     self.http_errors.append(f"HTTP {status} {url}")
 
@@ -267,7 +291,50 @@ RELEASE_CHROME_FLAGS = [
 ]
 
 
+def login_with_password(cdp: Any, session_id: str, password: str, timeout: float) -> None:
+    """Sign in through the web password form (#authForm), as a viewer would."""
+    deadline = time.monotonic() + timeout
+    while True:
+        shown = cdp.evaluate(
+            "(() => { const f = document.getElementById('authForm'); return !!f && !f.hidden; })()",
+            session_id,
+        )
+        if shown:
+            break
+        if time.monotonic() > deadline:
+            raise RuntimeError("Password form did not appear; is the host password set?")
+        time.sleep(0.2)
+    cdp.evaluate(
+        f"""(() => {{
+          const input = document.getElementById('authToken');
+          input.value = {json.dumps(password)};
+          input.dispatchEvent(new Event('input', {{ bubbles: true }}));
+          document.getElementById('authSubmit').click();
+          return true;
+        }})()""",
+        session_id,
+    )
+    deadline = time.monotonic() + timeout
+    while True:
+        state = cdp.evaluate(
+            """(() => {
+              const f = document.getElementById('authForm');
+              const e = document.getElementById('authError');
+              return { formHidden: !f || f.hidden, error: e && !e.hidden ? e.textContent : '' };
+            })()""",
+            session_id,
+        )
+        if state.get("error"):
+            raise RuntimeError(f"Password login failed: {state['error']}")
+        if state.get("formHidden"):
+            return
+        if time.monotonic() > deadline:
+            raise RuntimeError("Password login did not complete in time")
+        time.sleep(0.2)
+
+
 def run_smoke(args: argparse.Namespace) -> list[CheckResult]:
+    global _AUTH_SESSION
     chrome_path = find_chrome(args.chrome)
     profile_dir = Path(tempfile.mkdtemp(prefix="tailremote-smoke-"))
     temp_wav = profile_dir / "tone_440hz.wav"
@@ -296,7 +363,10 @@ def run_smoke(args: argparse.Namespace) -> list[CheckResult]:
             {"targetId": page_target["targetId"], "flatten": True},
         )["sessionId"]
 
-        diag = PageDiagnostics()
+        password = os.environ.get("TAILREMOTE_PASSWORD")
+        if password:
+            _AUTH_SESSION = _http_login(args.url.rstrip("/"), password)
+        diag = PageDiagnostics(expect_login=bool(password))
         cdp.on_event(diag.handle_event)
 
         cdp.call("Page.enable", session_id=session_id)
@@ -313,6 +383,12 @@ def run_smoke(args: argparse.Namespace) -> list[CheckResult]:
         cdp.on_event(on_load)
         cdp.call("Page.navigate", {"url": target_url}, session_id=session_id)
         load_event.wait(timeout=args.timeout)
+
+        if password:
+            login_with_password(cdp, session_id, password, args.timeout)
+        if password:
+            # In-page fetches made by checks (e.g. /api/status) need the same session as the Python side.
+            cdp.call("Network.setExtraHTTPHeaders", {"headers": {"X-TailRemote-Session": _AUTH_SESSION}}, session_id=session_id)
 
         # Wait for WebRTC before checking page diagnostics.
         deadline = time.monotonic() + args.timeout
@@ -574,7 +650,13 @@ def run_smoke(args: argparse.Namespace) -> list[CheckResult]:
             results.append(run_clipboard_smoke(cdp, session_id, args.url))
 
         # ---- Check 8: Data Saver -> Auto H.264 Resolution ----
-        results.append(run_stream_mode_upgrade_smoke(cdp, target_url, timeout=args.timeout))
+        def sign_in(sid: str) -> None:
+            cdp.call("Network.setExtraHTTPHeaders", {"headers": {}}, session_id=sid)
+            login_with_password(cdp, sid, password, args.timeout)
+            cdp.call("Network.setExtraHTTPHeaders", {"headers": {"X-TailRemote-Session": _AUTH_SESSION}}, session_id=sid)
+
+        results.append(run_stream_mode_upgrade_smoke(
+            cdp, target_url, timeout=args.timeout, sign_in=sign_in if password else None))
 
         return results
     finally:

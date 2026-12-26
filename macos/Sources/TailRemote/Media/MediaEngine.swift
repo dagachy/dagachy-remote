@@ -190,14 +190,14 @@ final class MediaEngine {
     func endDirectViewers() {
         var ids: [String] = []
         for (id, session) in sessions where session.direct { ids.append(id) }
-        for id in ids { close(sessionID: id) }
+        for id in ids { close(sessionID: id, reason: "direct-disabled") }
     }
 
     func endViewers(address: String?) {
         guard let address else { return }
         for (id, session) in sessions where session.viewer?.TailscaleIPs?.contains(address) == true {
             session.notifyDirectionChange()
-            close(sessionID: id)
+            close(sessionID: id, reason: "control-released")
         }
     }
 
@@ -218,7 +218,8 @@ final class MediaEngine {
     }
 
     func answer(sdp: String, displayID: CGDirectDisplayID, fps: Int, maxBitrateMbps: Int? = nil, showCursor: Bool = false, codec: String?,
-                preferredCodec: String? = nil, hdr: Bool = false, hevcLevel: Int? = nil, maxCaptureSize: (width: Int, height: Int)? = nil, audio: Bool, hostIPs: [String], viewer: TSAccess.Node?, direct: Bool = false, ownerClientIP: String? = nil, switchDirection: Bool, clientID: String? = nil, trace: Bool = false) async throws -> (sessionID: String, sdp: String) {
+                preferredCodec: String? = nil, hdr: Bool = false, hevcLevel: Int? = nil, maxCaptureSize: (width: Int, height: Int)? = nil, audio: Bool, hostIPs: [String], viewer: TSAccess.Node?, direct: Bool = false, ownerClientIP: String? = nil, switchDirection: Bool, clientID: String? = nil, trace: Bool = false, grant: RemoteGrant? = nil) async throws -> (sessionID: String, sdp: String) {
+        if grant?.valid == false { throw PlatformError("Authentication expired.", status: 401) }
         let id = UUID().uuidString
         let transport = try backend.makeSession()
         let capture = MediaCapture(transport: transport)
@@ -236,7 +237,8 @@ final class MediaEngine {
             ownerClientIP: ownerClientIP,
             clientID: clientID
         )
-        session.didFinish = { [weak self] in Task { @MainActor in self?.close(sessionID: id) } }
+        session.grant = grant
+        session.didFinish = { [weak self] in Task { @MainActor in self?.close(sessionID: id, reason: "transport-finished") } }
         session.didCaptureStop = { [weak self] in self?.scheduleCaptureRestart() }
         session.didStart = { [weak self] in self?.lastSessionError = nil }
         session.didFail = { [weak self] error in self?.lastSessionError = error.localizedDescription }
@@ -281,9 +283,13 @@ final class MediaEngine {
             if let clientID, !clientID.isEmpty {
                 closeOtherClients(keeping: clientID, excluding: id)
             }
+            session.logged = true
+            accessLog?.record("session-start", [
+                "id": String(id.prefix(8)), "peer": ownerClientIP, "name": Self.peerName(viewer), "display": String(displayID)
+            ])
             return (id, result.sdp)
         } catch {
-            close(sessionID: id)
+            close(sessionID: id, reason: "setup-failed")
             throw error
         }
     }
@@ -386,12 +392,31 @@ final class MediaEngine {
         }
         for (sessionID, session) in displaced {
             session.sendMessage("session-replaced")
-            close(sessionID: sessionID)
+            close(sessionID: sessionID, reason: "replaced")
         }
     }
 
-    func close(sessionID: String) {
+    /// Ends sessions whose sign-in was ended by a sign-out or a password change.
+    func closeRevokedViewers() {
+        for (id, session) in sessions where session.grant?.valid == false { close(sessionID: id, reason: "sign-in ended") }
+    }
+
+    /// Where remote sessions starting and ending are recorded. Set by the app; nil in tests.
+    var accessLog: AccessLog?
+
+    private static func peerName(_ viewer: TSAccess.Node?) -> String? {
+        guard let name = viewer?.DNSName, !name.isEmpty else { return nil }
+        return name.hasSuffix(".") ? String(name.dropLast()) : name
+    }
+
+    func close(sessionID: String, reason: String? = nil) {
         let removed = sessions.removeValue(forKey: sessionID)
+        if let removed, removed.logged {
+            accessLog?.record("session-end", [
+                "id": String(sessionID.prefix(8)), "peer": removed.ownerClientIP, "name": Self.peerName(removed.viewer),
+                "seconds": String(Int(Date().timeIntervalSince(removed.openedAt).rounded())), "reason": reason
+            ])
+        }
         removed?.shutdown()
         updateActivity()
         if removed != nil && sessions.isEmpty {
@@ -412,6 +437,11 @@ private final class ActiveSession {
     let direct: Bool
     let ownerClientIP: String?
     let clientID: String?
+    /// The password sign-in this session belongs to. Nil for a local session.
+    var grant: RemoteGrant?
+    /// Set once the session is up, so that only started sessions are logged as ended.
+    var logged = false
+    let openedAt = Date()
     private let controls: PlatformInputSession
 
     var didFinish: (() -> Void)?
@@ -550,13 +580,19 @@ private final class ActiveSession {
 
         let retryDelaysMs = [0, 350, 750, 1500]
         var lastError: Error?
-        for delayMs in retryDelaysMs {
+        for (attempt, delayMs) in retryDelaysMs.enumerated() {
             if delayMs > 0 {
                 try? await Task.sleep(for: .milliseconds(delayMs))
             }
             guard !closed else { return }
+            // A Mac with no monitor drops its placeholder display once a virtual one appears.
+            // Keep the session on the main display when the selected one stays gone.
+            // CGDisplayIsActive answers -1, not 0, for a display that no longer exists.
+            let gone = attempt == retryDelaysMs.count - 1 && CGDisplayIsActive(displayID) != 1
+            let target = gone ? CGMainDisplayID() : displayID
             do {
-                try await createAndStartStream(displayID: displayID)
+                try await createAndStartStream(displayID: target)
+                if target != displayID, !closed { setDisplay(target) }
                 return
             } catch {
                 lastError = error

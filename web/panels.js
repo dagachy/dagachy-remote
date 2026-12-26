@@ -1,6 +1,6 @@
-import { api } from './api.js';
+import { api, login, logout } from './api.js';
 import { displayModeControls, getDisplayModeVersion, resolveOfferMaxSize, viewerMatchTarget, windowsDisplayModes } from './display-mode.js';
-import { localizeError, onLanguageChange, t } from './i18n.js';
+import { getLanguage, localizeError, onLanguageChange, t } from './i18n.js';
 import { el, formatNetworkPath, renderStreamPanel, segmentedField } from './panel-stream.js';
 
 export { formatNetworkPath };
@@ -537,90 +537,54 @@ export function initConnectionAuth({ showConnection, getHost, load }) {
   new MutationObserver(syncAuthViewport).observe(connection, {
     attributes: true, attributeFilter: ['hidden'], subtree: true,
   });
-  const authCells = [...authForm.querySelectorAll('.authCode input')];
+  // The remote password. Any device that reaches this host over Tailscale signs in with it;
+  // the host keeps the grant for this page only (see api.js).
+  let ko = false;
   let authPending = false;
-  let authComposing = false;
-  let legacyToken = '';
-  const authReady = () => authForm.classList.toggle('pending', authPending);
-  const canSubmitAuth = () => !authPending && (Boolean(legacyToken) || authCells.every(cell => cell.value));
-  const editAuth = () => {
-    legacyToken = '';
-    authForm.classList.remove('invalid');
-    $('authError').hidden = true;
-    for (const cell of authCells) cell.removeAttribute('aria-invalid');
+  const authErrorMessage = (error) => {
+    if (error.code === 'password-invalid') return ko ? '비밀번호가 올바르지 않습니다.' : 'Incorrect password.';
+    if (error.code === 'password-busy') return ko ? '호스트가 바쁩니다. 잠시 후 다시 시도하세요.' : 'The host is busy. Try again shortly.';
+    if (error.code === 'password-wait') return ko ? `${error.wait}초 후 다시 시도하세요.` : `Try again in ${error.wait} seconds.`;
+    if (error.code === 'password-unset') {
+      return ko ? '호스트에 원격 접속 비밀번호가 없습니다. 호스트의 TailRemote 창에서 먼저 설정하세요.'
+        : 'This host has no remote password yet. Set one in the TailRemote window on the host first.';
+    }
+    return ko ? '연결하지 못했습니다. HTTPS 연결을 확인하세요.' : 'Login failed. Check the HTTPS connection.';
   };
-  const fillAuth = (text, index) => {
-    editAuth();
-    const raw = text.trim();
-    if (/^[a-f0-9]{7,}$/i.test(raw)) legacyToken = raw;
-    const code = raw.replace(/[\s-]/g, '').toUpperCase().replace(/[^A-Z0-9]/g, '');
-    if (code.length >= 6) index = 0;
-    const chars = code.slice(0, 6 - index);
-    for (let i = 0; i < chars.length; i++) authCells[index + i].value = chars[i];
-    if (!chars.length) authCells[index].value = '';
-    authCells[Math.min(index + chars.length, 5)].focus();
-    authReady();
-    if (canSubmitAuth()) authForm.requestSubmit();
-  };
-  authCells.forEach((cell, index) => {
-    cell.onfocus = () => cell.select();
-    cell.addEventListener('compositionstart', () => { authComposing = true; });
-    cell.addEventListener('compositionend', () => { authComposing = false; fillAuth(cell.value, index); });
-    cell.oninput = event => {
-      if (!authComposing && !event.isComposing) fillAuth(event.data || cell.value, index);
-    };
-    cell.onpaste = event => {
-      event.preventDefault();
-      fillAuth(event.clipboardData.getData('text'), index);
-    };
-    cell.onkeydown = event => {
-      if (authComposing || event.isComposing || event.keyCode === 229) return;
-      if (event.key === 'Backspace') {
-        event.preventDefault();
-        editAuth();
-        const target = cell.value ? index : Math.max(index - 1, 0);
-        authCells[target].value = '';
-        authCells[target].focus();
-        authReady();
-      } else if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
-        event.preventDefault();
-        authCells[Math.max(0, Math.min(5, index + (event.key === 'ArrowLeft' ? -1 : 1)))].focus();
-      }
-    };
-  });
-  const showAuth = (invalid = false) => {
-    showConnection(t('conn.authPlaceholder'));
-    authForm.reset();
-    legacyToken = '';
+  const showAuth = (code = '', message = '') => {
+    ko = getLanguage() === 'ko';
+    logout();
+    const prompt = ko ? '원격 접속 비밀번호를 입력하세요' : 'Enter the remote password';
+    const label = ko ? '비밀번호' : 'Password';
+    showConnection(prompt, true);
+    $('authToken').value = '';
+    $('authToken').placeholder = label;
+    $('authToken').setAttribute('aria-label', label);
+    $('authError').textContent = message || (code === 'password-unset' ? authErrorMessage({ code }) : '');
+    $('authError').hidden = !$('authError').textContent;
+    authForm.classList.toggle('invalid', Boolean(message));
+    $('authSubmit').disabled = false;
+    $('authSubmit').textContent = ko ? '접속' : 'Connect';
     authForm.hidden = false;
-    $('authError').textContent = '';
-    $('authError').hidden = true;
-    authForm.classList.toggle('invalid', Boolean(invalid));
-    for (const cell of authCells) cell.setAttribute('aria-invalid', String(Boolean(invalid)));
-    authReady();
-    setTimeout(() => authCells[0].focus(), 0);
+    setTimeout(() => $('authToken').focus(), 0);
   };
-  onLanguageChange(() => {
-    if (!authForm.hidden) $('connectionTitle').textContent = t('conn.authPlaceholder');
-    if (!$('unlockForm').hidden) $('connectionTitle').textContent = t('unlock.title');
-  });
   authForm.onsubmit = async (event) => {
     event.preventDefault();
-    if (authPending || (!legacyToken && !authCells.every(cell => cell.value))) return;
-    const token = legacyToken || authCells.map(cell => cell.value).join('');
+    const password = $('authToken').value;
+    if (!password || authPending) return;
+    $('authToken').value = '';
     authPending = true;
-    authReady();
+    $('authSubmit').disabled = true;
+    $('authError').hidden = true;
     try {
-      await api('/api/auth', 'POST', { token });
-      authForm.reset();
-      legacyToken = '';
+      if (!await login(password)) return;
       showConnection(t('conn.connecting'));
       await load();
-    } catch {
-      showAuth(true);
+    } catch (error) {
+      showAuth(error.code || 'password-required', authErrorMessage(error));
     } finally {
       authPending = false;
-      authReady();
+      $('authSubmit').disabled = false;
     }
   };
 

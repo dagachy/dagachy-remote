@@ -107,6 +107,10 @@ else
     if [[ -z "$identity" ]]; then
         identity=$(awk -F'"' '/"Apple Development:/ {print $2; exit}' <<< "$identities")
     fi
+    # A self-signed local identity is untrusted, so `-v` omits it. It keeps TCC grants across rebuilds.
+    if [[ -z "$identity" ]] && security find-identity -p codesigning | grep -Fq '"TailRemote Local Signing"'; then
+        identity="TailRemote Local Signing"
+    fi
     identity=${identity:--}
 fi
 sign_flags=(--force --sign "$identity")

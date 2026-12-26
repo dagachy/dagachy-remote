@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import time
 import urllib.parse
-from typing import Any
+from typing import Callable, Any
 
 from . import CheckResult
 from .cdp import CDPClient
@@ -18,10 +18,11 @@ def _with_h264_query(url: str) -> str:
     return urllib.parse.urlunsplit((parts.scheme, parts.netloc, parts.path, urllib.parse.urlencode(query), parts.fragment))
 
 
-def run_stream_mode_upgrade_smoke(cdp: CDPClient, url: str, timeout: float = 20.0) -> CheckResult:
+def run_stream_mode_upgrade_smoke(cdp: CDPClient, url: str, timeout: float = 20.0,
+                                  sign_in: Callable[[str], None] | None = None) -> CheckResult:
     """Start H.264 in Data Saver after refresh-rate detection, switch live to Auto, assert full width on same peer."""
     target_id, sid = open_cdp_target(cdp)
-    diag = Diagnostics()
+    diag = Diagnostics(expect_login=sign_in is not None)
     cdp.on_event(diag.handle_event)
     try:
         cdp.call("Page.addScriptToEvaluateOnNewDocument", {
@@ -41,6 +42,8 @@ def run_stream_mode_upgrade_smoke(cdp: CDPClient, url: str, timeout: float = 20.
 
         h264_url = _with_h264_query(url)
         cdp.call("Page.navigate", {"url": h264_url}, session_id=sid)
+        if sign_in:
+            sign_in(sid)
 
         # Wait for /api/status and seed Data Saver for the active display, then reload after refresh-rate detection.
         disp_info = cdp.evaluate(
@@ -69,6 +72,8 @@ def run_stream_mode_upgrade_smoke(cdp: CDPClient, url: str, timeout: float = 20.
 
         # Reload with Data Saver persisted, wait past measureViewerHz() (400ms), then trigger a post-detection reconnect.
         cdp.call("Page.navigate", {"url": h264_url}, session_id=sid)
+        if sign_in:
+            sign_in(sid)
         time.sleep(0.65)
         cdp.evaluate("document.getElementById('reconnect')?.click()", sid)
 
@@ -138,6 +143,8 @@ def run_stream_mode_upgrade_smoke(cdp: CDPClient, url: str, timeout: float = 20.
             f"after={after_stats.get('width')}x{after_stats.get('height')} (min_w={min_expected_w}), "
             f"samePeer={same_session}, errors={len(errors)}"
         )
+        if errors:
+            detail += f" [{'; '.join(errors[:3])}]"
         return CheckResult("4c. Stream Upgrade", ok, detail)
     finally:
         try:

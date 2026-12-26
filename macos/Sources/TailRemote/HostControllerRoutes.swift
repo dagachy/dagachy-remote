@@ -45,7 +45,7 @@ extension HostController {
         case ("DELETE", let p) where p.hasPrefix("/api/sessions/"):
             let sessionID = String(p.dropFirst("/api/sessions/".count))
             try authorizeSessionAccess(req, sessionID: sessionID)
-            media.close(sessionID: sessionID)
+            media.close(sessionID: sessionID, reason: "client-delete")
             return [:] as [String: String]
         case ("GET", "/api/clipboard"):
             return ["text": transfer.clipboardText()]
@@ -236,11 +236,16 @@ extension HostController {
                 maxCaptureSize: parsed.maxCaptureSize, audio: parsed.audio,
                 hostIPs: hostIPs, viewer: viewer, direct: req.direct,
                 ownerClientIP: Self.normalizeClientIP(req.clientIP),
-                switchDirection: parsed.switchDirection, clientID: parsed.clientID, trace: parsed.trace
+                switchDirection: parsed.switchDirection, clientID: parsed.clientID, trace: parsed.trace, grant: req.grant
             )
             return ["sessionID": result.sessionID, "sdp": result.sdp]
         } catch {
             media.lastSessionError = error.localizedDescription
+            // A connection that passed the password check but could not be started, for
+            // instance because the screen could not be captured.
+            media.accessLog?.record("session-failed", [
+                "peer": Self.normalizeClientIP(req.clientIP), "error": error.localizedDescription
+            ])
             throw error
         }
     }

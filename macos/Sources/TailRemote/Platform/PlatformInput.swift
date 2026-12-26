@@ -134,21 +134,38 @@ final class PlatformInputSession: NSObject, @unchecked Sendable {
     private var wheelAccY: Double = 0
     private var lastWheelIsPixel: Bool?
     private let postEvent: (CGEvent) -> Void
+    /// The focused app is being asked to switch. What follows waits, so that it is typed in
+    /// the new source; only the pointer keeps moving as long as nothing else waits.
+    private var switchingInputSource = false
+    private var waitingInput: [Data] = []
+    /// True while Caps Lock is held and was taken for the switch.
+    private var capsLockSwallowed = false
+    private let postSystemKey: (_ key: CGKeyCode, _ down: Bool, _ flags: CGEventFlags) -> Bool
+    /// Escape is held as part of Force Quit, entered with `postSystemKey`.
+    private var forceQuitDown = false
+    private var mediaKeysDown: [Int] = []
+    /// The names of the keys held, and whether Fn was held when they were pressed: a key is
+    /// released as what it was pressed as.
+    private var pressed: [CGKeyCode: (code: String, withFn: Bool)] = [:]
 
     init(display: CGDirectDisplayID) {
         self.display = display
         bounds = CGDisplayBounds(display)
         postEvent = { $0.post(tap: .cghidEventTap) }
+        postSystemKey = SystemKey.post
         super.init()
         Self.primeKeyboardLayoutSnapshot()
+        _ = Self.observeCapsLockSetting
         NotificationCenter.default.addObserver(self, selector: #selector(updateBounds),
             name: NSApplication.didChangeScreenParametersNotification, object: nil)
     }
 
-    init(bounds: CGRect, postEvent: @escaping (CGEvent) -> Void) {
+    init(bounds: CGRect, postSystemKey: @escaping (CGKeyCode, Bool, CGEventFlags) -> Bool = { _, _, _ in false },
+         postEvent: @escaping (CGEvent) -> Void) {
         self.display = kCGNullDirectDisplay
         self.bounds = bounds
         self.postEvent = postEvent
+        self.postSystemKey = postSystemKey
         super.init()
     }
 
@@ -184,13 +201,25 @@ final class PlatformInputSession: NSObject, @unchecked Sendable {
     private func releaseHeldOnQueue() {
         if let pinchLocation { postMagnify(at: pinchLocation, phase: 4, amount: 0) }
         pinchLocation = nil
+        waitingInput.removeAll()
+        switchingInputSource = false
+        capsLockSwallowed = false
+        releaseForceQuit()
+        for key in mediaKeysDown {
+            if let event = Self.makeMediaEvent(key, down: false, isRepeat: false, flags: []) { postEvent(event) }
+        }
+        mediaKeysDown.removeAll()
         for key in keysDown {
             let event = CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: false)
             if Self.modifierKeys.contains(key) { event?.type = .flagsChanged }
             event?.flags = []
+            if let event, let press = pressed[key] {
+                HardwareKeyEvent.embed(in: event, code: press.code, down: false, isRepeat: false, withFn: press.withFn)
+            }
             if let event { postEvent(event) }
         }
         keysDown.removeAll()
+        pressed.removeAll()
         if !buttonsDown.isEmpty, let point = CGEvent(source: nil)?.location ?? lastPointerLocation {
             for buttonNumber in buttonsDown {
                 let up: CGEventType = buttonNumber == 0 ? .leftMouseUp : buttonNumber == 1 ? .rightMouseUp : .otherMouseUp
@@ -218,20 +247,61 @@ final class PlatformInputSession: NSObject, @unchecked Sendable {
     func handle(_ bytes: UnsafeRawBufferPointer) {
         Self.perform {
             guard !stopped else { return }
-            if IsSecureEventInputEnabled(),
-               PrivilegedInputClient.shared.forward(sessionID: sessionID, display: display, data: Data(bytes)) {
-                forwardedToDaemon = true
-                if let frame = BinaryInputFrame.decode(bytes),
-                   case .mouseButton(let down, _, let button, _, _, _) = frame, !down, button == 0,
-                   let completion = onTextFocus {
-                    textFocus.request(bounds: bounds, completion: completion)
-                }
+            let isMove = bytes.first == 0x01
+            if switchingInputSource, !isMove || !waitingInput.isEmpty {
+                waitingInput.append(Data(bytes))
                 return
             }
-            guard let frame = BinaryInputFrame.decode(bytes) else { return }
-            handleBinary(frame)
+            process(bytes)
         }
     }
+
+    private func process(_ bytes: UnsafeRawBufferPointer) {
+        if IsSecureEventInputEnabled(),
+           PrivilegedInputClient.shared.forward(sessionID: sessionID, display: display, data: Data(bytes)) {
+            forwardedToDaemon = true
+            if let frame = BinaryInputFrame.decode(bytes),
+               case .mouseButton(let down, _, let button, _, _, _) = frame, !down, button == 0,
+               let completion = onTextFocus {
+                textFocus.request(bounds: bounds, completion: completion)
+            }
+            return
+        }
+        guard let frame = BinaryInputFrame.decode(bytes) else { return }
+        handleBinary(frame)
+    }
+
+    /// Caps Lock switches the input source here, so it is not posted as a key. The switch is
+    /// made on the main thread; the keys typed meanwhile are held back and follow in order.
+    private func startSwitchingInputSource() {
+        switchingInputSource = true
+        let done: @MainActor () -> Void = { [weak self] in
+            Self.queue.async { self?.finishSwitchingInputSource() }
+        }
+        DispatchQueue.main.async {
+            MainActor.assumeIsolated {
+                if !InputSourceSwitcher.capsLockPressed(done: done) { done() }
+            }
+        }
+    }
+
+    private func finishSwitchingInputSource() {
+        switchingInputSource = false
+        while !switchingInputSource, !waitingInput.isEmpty {
+            let data = waitingInput.removeFirst()
+            data.withUnsafeBytes { process($0) }
+        }
+    }
+
+    private static let observeCapsLockSetting: Void = {
+        let refresh: (Notification?) -> Void = { _ in
+            MainActor.assumeIsolated { InputSourceSwitcher.refreshCapsLockCache() }
+        }
+        DispatchQueue.main.async { refresh(nil) }
+        NotificationCenter.default.addObserver(
+            forName: Notification.Name(kTISNotifySelectedKeyboardInputSourceChanged as String),
+            object: nil, queue: .main, using: refresh)
+    }()
 
     func handleDirect(_ data: Data) {
         Self.perform {
@@ -452,8 +522,34 @@ final class PlatformInputSession: NSObject, @unchecked Sendable {
     }
 
     private func postKey(code: String, down: Bool, modifiers: Int, isRepeat: Bool) {
-        guard let key = Self.keyCodes[code],
+        if code == "CapsLock" {
+            if down {
+                if capsLockSwallowed { return }
+                if !isRepeat, InputSourceSwitcher.capsLockSwitchesCached {
+                    capsLockSwallowed = true
+                    startSwitchingInputSource()
+                    return
+                }
+            } else if capsLockSwallowed {
+                capsLockSwallowed = false
+                return // its press switched the input source
+            }
+        }
+        if let mediaKey = Self.mediaKey(for: code) {
+            if !down {
+                mediaKeysDown.removeAll { $0 == mediaKey }
+            } else if !mediaKeysDown.contains(mediaKey) {
+                mediaKeysDown.append(mediaKey)
+            }
+            if let event = Self.makeMediaEvent(mediaKey, down: down, isRepeat: isRepeat,
+                                               flags: flags(fromBits: modifiers)) { postEvent(event) }
+            return
+        }
+        if code == "Escape", enterForceQuit(down: down, modifiers: modifiers, isRepeat: isRepeat) { return }
+        guard let key = Self.keyCode(for: code),
               let event = CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: down) else { return }
+        let press = pressed[key] ?? (code: code, withFn: keysDown.contains(Self.fnKeyCode))
+        pressed[key] = down ? press : nil
         if down {
             if !keysDown.contains(key) { keysDown.append(key) }
         } else {
@@ -470,7 +566,62 @@ final class PlatformInputSession: NSObject, @unchecked Sendable {
         }
         event.flags = eventFlags
         if isRepeat { event.setIntegerValueField(.keyboardEventAutorepeat, value: 1) }
+        HardwareKeyEvent.embed(in: event, code: code, down: down, isRepeat: isRepeat, withFn: press.withFn)
         postEvent(event)
+    }
+
+    /// True if Escape was entered as part of Force Quit.
+    private func enterForceQuit(down: Bool, modifiers: Int, isRepeat: Bool) -> Bool {
+        if forceQuitDown {
+            if !down { releaseForceQuit() }
+            return true
+        }
+        let commandOption = 4 | 8
+        guard down, !isRepeat, modifiers & commandOption == commandOption, !keysDown.contains(Self.escapeKeyCode),
+              postSystemKey(Self.escapeKeyCode, true, flags(fromBits: modifiers)) else { return false }
+        forceQuitDown = true
+        return true
+    }
+
+    /// Lets go of the modifiers there too: their own release goes another way, and they would
+    /// stay held for this Mac's keyboard.
+    private func releaseForceQuit() {
+        guard forceQuitDown else { return }
+        forceQuitDown = false
+        _ = postSystemKey(Self.escapeKeyCode, false, [])
+    }
+
+    // MARK: - Every key
+
+    /// The viewer app sends a key that has no web name by its number: "MacKey<virtual key
+    /// code>" or "MacMediaKey<NX_KEYTYPE>". No key is lost for want of a name.
+    static func keyCode(for code: String) -> CGKeyCode? {
+        keyCodes[code] ?? number(in: code, after: "MacKey", max: 0xFF).map { CGKeyCode($0) }
+    }
+
+    static func mediaKey(for code: String) -> Int? {
+        mediaKeys[code] ?? number(in: code, after: "MacMediaKey", max: 0xFF)
+    }
+
+    private static func number(in code: String, after prefix: String, max: Int) -> Int? {
+        guard code.hasPrefix(prefix), let value = Int(code.dropFirst(prefix.count)), (0...max).contains(value) else { return nil }
+        return value
+    }
+
+    /// NX_KEYTYPE_* (ev_keymap.h). Keyboards report these keys as system-defined events, not
+    /// as key codes.
+    private static let mediaKeys: [String: Int] = [
+        "AudioVolumeUp": 0, "AudioVolumeDown": 1, "AudioVolumeMute": 7,
+        "MediaPlayPause": 16, "MediaTrackNext": 17, "MediaTrackPrevious": 18,
+    ]
+
+    private static func makeMediaEvent(_ key: Int, down: Bool, isRepeat: Bool, flags: CGEventFlags) -> CGEvent? {
+        let state = down ? 0x0A : 0x0B
+        let modifiers = NSEvent.ModifierFlags(rawValue: UInt(flags.rawValue) | UInt(state << 8))
+        return NSEvent.otherEvent(with: .systemDefined, location: .zero, modifierFlags: modifiers,
+                                  timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: 0, context: nil,
+                                  subtype: 8, // NX_SUBTYPE_AUX_CONTROL_BUTTONS
+                                  data1: (key << 16) | (state << 8) | (isRepeat ? 1 : 0), data2: -1)?.cgEvent
     }
 
     struct TextKeyStroke: Equatable {
@@ -737,6 +888,8 @@ final class PlatformInputSession: NSObject, @unchecked Sendable {
     ]
 
     private static let fnKeyCode: CGKeyCode = 0x3F
+    private static let capsLockKeyCode: CGKeyCode = 0x39
+    private static let escapeKeyCode: CGKeyCode = 0x35
     private static let modifierKeys: ClosedRange<CGKeyCode> = 0x36...0x3F
     private static let nativeKeyClassificationFlags: CGEventFlags = [
         .maskNumericPad,

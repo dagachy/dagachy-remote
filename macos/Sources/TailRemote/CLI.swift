@@ -1,4 +1,5 @@
 import AppKit
+import CPasswordAuth
 import Foundation
 
 enum TailRemoteCLI {
@@ -50,6 +51,18 @@ enum TailRemoteCLI {
             code = runUpdate()
         case "display":
             code = runDisplay(args: rest)
+        case "password":
+            var record = [CChar](repeating: 0, count: Int(TR_AUTH_RECORD_CAP))
+            guard rest.isEmpty, tr_password_prompt(&record) else { exit(1) }
+            let result = localRequest(method: "POST", path: "/api/password", body: Data(String(cString: record).utf8))
+            if case .response(200, _) = result {
+                puts("Password saved. Existing remote sessions closed.")
+                code = 0
+            } else {
+                code = failRequest(result, fallback: "Could not set password.")
+            }
+        case "log":
+            code = runLog(args: rest)
         case "direct":
             code = runDirect(args: rest)
         case "wake":
@@ -76,9 +89,9 @@ enum TailRemoteCLI {
           tailremote display add --width W --height H [--hidpi]
                                              Create a virtual display
           tailremote display remove          Remove the virtual display
-          tailremote direct on [--port N]    Enable Direct Network (LAN / VPN) listener
-          tailremote direct off              Disable Direct Network listener
-          tailremote direct rotate-token     Generate a new Direct Network access token
+          tailremote password                Set or change the remote password
+          tailremote log [N]                 Show the newest access log entries (sign-ins, sessions)
+          tailremote direct ...              Refused: only Tailscale connections are allowed
           tailremote wake <peer|mac>         Send Wake-on-LAN packet to an offline peer or MAC
           tailremote --help                  Show this help message
 
@@ -281,6 +294,31 @@ enum TailRemoteCLI {
 
     @inline(never)
     private static func runDirect(args: [String]) -> Int32 {
+        // The plain-HTTP LAN / VPN mode is removed: a password must not travel unencrypted.
+        return fail("Direct Network is not available. TailRemote accepts connections only through Tailscale.")
+    }
+
+    /// Prints the newest access log entries. Reads the file directly, so it works
+    /// whether or not the host is running.
+    private static func runLog(args: [String]) -> Int32 {
+        var count = 50
+        if let first = args.first {
+            guard args.count == 1, let parsed = Int(first), parsed > 0 else {
+                return fail("Usage: tailremote log [N]")
+            }
+            count = parsed
+        }
+        let log = AccessLog.shared
+        let lines = log.tail(count)
+        if lines.isEmpty {
+            print("No access log entries yet (\(log.url.path)).")
+        } else {
+            for line in lines { print(line) }
+        }
+        return 0
+    }
+
+    private static func runDirectLegacy(args: [String]) -> Int32 {
         guard let action = args.first else {
             return failC("Usage: tailremote direct on [--port N] | off | rotate-token")
         }

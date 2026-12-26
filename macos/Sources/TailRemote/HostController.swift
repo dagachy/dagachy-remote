@@ -107,6 +107,11 @@ final class HostController {
         rotateToken: Bool = false,
         completion: @escaping @MainActor (Result<DirectNetworkConfig, Error>) -> Void
     ) {
+        // The plain-HTTP LAN / VPN mode is removed. It may only be switched off.
+        if enabled == true {
+            completion(.failure(PlatformError("Direct Network is not available. TailRemote accepts connections only through Tailscale.", status: 400)))
+            return
+        }
         if directUpdating {
             directWaiters.append { [weak self] in
                 guard let self else {

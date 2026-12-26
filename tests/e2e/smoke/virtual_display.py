@@ -252,9 +252,17 @@ def run_virtual_display_smoke(cdp: CDPClient, session_id: str) -> CheckResult:
                     body: JSON.stringify({ displayId: origDisplayId }),
                   },
                 );
-                if (!backResp.ok) {
+                // A Mac with no monitor drops its placeholder display while the virtual one exists,
+                // so there is nothing to switch back to until the virtual display is removed.
+                let originalGone = false;
+                if (backResp.status === 404) {
+                  const now = await fetch('/api/status', { cache: 'no-store' })
+                    .then((r) => (r.ok ? r.json() : null)).catch(() => null);
+                  originalGone = Array.isArray(now?.displays) && !now.displays.some((d) => d?.id === origDisplayId);
+                }
+                if (!backResp.ok && !originalGone) {
                   cleanupErrors.push('restore session display failed: HTTP ' + backResp.status);
-                } else {
+                } else if (backResp.ok) {
                   const before = await readVideoStats();
                   const deadline = Date.now() + 3000;
                   const portrait = Number(activeDisp?.height) > Number(activeDisp?.width);

@@ -73,7 +73,11 @@ let package = Package(
             ]
         ),
         .target(name: "VirtualDisplay", linkerSettings: [.linkedFramework("CoreGraphics"), .linkedFramework("Foundation")]),
-        .executableTarget(name: "TailRemote", dependencies: ["CTailRTC", "VirtualDisplay"]),
+        .target(name: "CPasswordAuth", cSettings: [
+            .define("ARGON2_NO_THREADS"),
+            .unsafeFlags(["-I\(tailrtcRoot)/../shared/auth/argon2/include"])
+        ]),
+        .executableTarget(name: "TailRemote", dependencies: ["CTailRTC", "VirtualDisplay", "CPasswordAuth"]),
         .testTarget(name: "HostHTTPServerTests", dependencies: ["TailRemote"])
     ]
 )

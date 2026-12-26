@@ -3,6 +3,36 @@
 All notable changes to TailRemote are documented in this file.
 Each release section is the single source of truth for GitHub Release notes (extracted via `python3 scripts/extract-changelog.py <version>`).
 
+## Unreleased
+
+macOS-only fork. Features ported from CokacRemote 1.4.10.
+
+### Security
+- **Remote password required**: Every viewer signs in with a password stored as an Argon2id verifier. Access is refused until a password is set. Set it with `tailremote password` or from the menu bar (**Remote Password…**).
+- **Session binding & expiry**: Sessions are bound to the tailnet address they were created from, expire after inactivity, and are revoked on logout or password change.
+- **Access log**: Sign-ins, session starts and ends, and repeated failures are written to `~/Library/Logs/TailRemote/access.log` (rotated; repeated failures are collapsed). View with `tailremote log [N]`. Passwords and tokens are not logged.
+- **Direct (LAN/VPN) mode disabled**: The plain-HTTP mode is turned off in the app, the web UI, and the CLI (`tailremote direct` only prints a refusal).
+- **Media socket pinned to Tailscale**: TailRTC UDP sockets bind to the Tailscale interface.
+- **Bounded outbound requests**: Peer discovery and Wake-on-LAN requests are capped at 64 KB, time out after a few seconds, and do not follow redirects.
+- **Auto-update disabled**: Automatic update checks are off in this build.
+
+### Input
+- **Caps Lock input-source switching**: Caps Lock from the viewer switches the host's input source (Use Caps Lock to switch to ABC), without blocking the input thread.
+- **Full HID key events**: Key presses keep Fn combinations, and held keys are released when the connection drops (including media keys).
+- **Force Quit `⌥⌘⎋`**: Opens the Force Quit window on the host.
+
+### Removed
+- Windows and Linux hosts, their CI jobs, and their release artifacts.
+
+### CLI
+- `tailremote password` sets the remote password.
+- `tailremote log [N]` shows recent access-log entries.
+
+### Fixes
+- **Monitor-less Macs**: Creating a virtual display no longer drops the session when macOS removes the placeholder display; capture moves to the main display.
+- **Access log**: Every `session-end` entry now records why the session closed.
+- **Local builds**: `macos/build.sh` signs with a `TailRemote Local Signing` identity when present, so Screen Recording and Accessibility grants can persist across rebuilds.
+
 ## v2.5.0 (2026-12-25)
 
 Merry Christmas! Here is v2.5.0, my Christmas gift release 🎄

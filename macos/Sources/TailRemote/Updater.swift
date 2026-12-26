@@ -6,7 +6,8 @@ final class AppUpdater {
     static let shared = AppUpdater()
     static let didChangeNotification = Notification.Name("TailRemoteAppUpdaterDidChange")
 
-    nonisolated static let manifestURL = URL(string: "https://updates.tailremote.com/latest.json")!
+    // Self-built: the host never contacts an update server. Updates come from GitHub releases.
+    nonisolated static let manifestURL = URL(string: "disabled:self-built-no-updates")!
     private static let appBundleRequiredMessage = "Automatic updates are only available when running from TailRemote.app."
 
     enum State: Equatable {
@@ -111,6 +112,8 @@ final class AppUpdater {
     }
 
     func startAutomaticChecks() {
+        // Disabled: no automatic update checks (see manifestURL).
+        return
         guard periodicTimer == nil else { return }
         let timer = DispatchSource.makeTimerSource(queue: .main)
         timer.schedule(deadline: .now() + .seconds(6), repeating: .seconds(24 * 60 * 60), leeway: .seconds(60))

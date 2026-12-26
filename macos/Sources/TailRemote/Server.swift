@@ -1,3 +1,4 @@
+import CPasswordAuth
 import CoreGraphics
 import Darwin
 import Foundation
@@ -13,6 +14,7 @@ struct HostRequest: Sendable {
     let clientIP: String?
     let hostHeader: String?
     let query: [String: String]
+    let grant: RemoteGrant?
 
     init(
         method: String,
@@ -23,7 +25,8 @@ struct HostRequest: Sendable {
         directToken: String?,
         clientIP: String?,
         hostHeader: String?,
-        query: [String: String] = [:]
+        query: [String: String] = [:],
+        grant: RemoteGrant? = nil
     ) {
         self.method = method
         self.path = path
@@ -34,6 +37,7 @@ struct HostRequest: Sendable {
         self.clientIP = clientIP
         self.hostHeader = hostHeader
         self.query = query
+        self.grant = grant
     }
 }
 
@@ -108,6 +112,10 @@ actor HostHTTPServer {
     private var stopped = false
     private var remoteOrigin: String?
     private var remoteAvailable = false
+    private let password: RemotePassword
+    private let passwordSettingsURL: URL?
+    private let onRevocation: @Sendable () async -> Void
+    private let accessLog: AccessLog?
 
     /// Thread-safe lazily-cached 180×180 PNG rendered once from `TailRemote.icns` in the app bundle.
     static let cachedAppleTouchIconPNG: Data? = {
@@ -158,7 +166,10 @@ actor HostHTTPServer {
             TailscaleProxyPeer.isTrustedLoopbackProxy(clientIP: $0, clientPort: $1, serverPort: $2)
         },
         localKey: String = LocalKeyStore.generateKey(),
-        localKeyURL: URL? = nil
+        localKeyURL: URL? = nil,
+        passwordSettingsURL: URL? = nil,
+        onRevocation: @escaping @Sendable () async -> Void = {},
+        accessLog: AccessLog? = nil
     ) {
         self.pacer = pacer
         self.listener = TailHTTPServer(host: "127.0.0.1", port: port, pacer: pacer)
@@ -170,6 +181,27 @@ actor HostHTTPServer {
         self.tailscaleProxyVerifier = tailscaleProxyVerifier
         self.localKey = localKey
         self.localKeyURL = localKeyURL
+        self.passwordSettingsURL = passwordSettingsURL
+        self.onRevocation = onRevocation
+        self.accessLog = accessLog
+        let saved = passwordSettingsURL.flatMap { SettingsStore.readDictionary(from: $0)["remotePassword"] as? String }
+        password = RemotePassword(record: saved ?? "")
+    }
+
+    /// Whether a remote password exists. For the local settings UI.
+    nonisolated var hasPassword: Bool { password.isSet }
+
+    func setPassword(_ record: String) async throws {
+        guard !record.utf8.contains(0), tr_password_record_valid(record) else {
+            throw PlatformError("Invalid password verifier.", status: 400)
+        }
+        // Without a settings file (unit tests) the verifier lives only in memory.
+        if let url = passwordSettingsURL {
+            try SettingsStore.update(at: url) { $0["remotePassword"] = record }
+        }
+        password.replace(record)
+        accessLog?.record("password-changed")
+        await onRevocation()
     }
 
     func setRemoteURL(_ url: URL?) {
@@ -348,7 +380,83 @@ actor HostHTTPServer {
 
         let clientIP = headers["x-forwarded-for"]?.split(separator: ",").last?
             .trimmingCharacters(in: .whitespaces)
-        return await response(to: request, local: local, direct: false, origin: origin, clientIP: clientIP, hostHeader: host)
+        if request.path == "/api/password" {
+            guard local, request.method == "POST" else { return .error("Local settings required.", status: 403) }
+            do {
+                let data = try await request.readBodyData(maxBytes: 128)
+                try await setPassword(String(decoding: data, as: UTF8.self))
+                return try .json(["ok": true])
+            } catch { return .error("Could not set password.", status: 400) }
+        }
+        var grant: RemoteGrant?
+        if !local && request.path.hasPrefix("/api/") {
+            let login = request.method == "POST" && request.path == "/api/auth/password"
+            let body: Data
+            do { body = login ? try await request.readBodyData(maxBytes: 1024) : Data() }
+            catch { return .error("Invalid password body.", status: 400) }
+            let cookie = extractCookie(request, name: TR_AUTH_COOKIE) ?? ""
+            let check: @Sendable () -> (RemoteGrant?, HostResponse?) = { [password] in
+                password.route(peer: clientIP ?? "", method: request.method, path: request.path,
+                               session: headers["x-tailremote-session"] ?? "", cookie: cookie, body: body)
+            }
+            let result = login ? await Task.detached(operation: check).value : check()
+            if let reply = result.1 {
+                if login || request.path == "/api/auth/logout" {
+                    recordSignIn(path: request.path, reply: reply, peer: clientIP)
+                }
+                if reply.status == 200 && request.path == "/api/auth/logout" { await onRevocation() }
+                return reply
+            }
+            grant = result.0
+            // Only discovery routes and cookie-authorized downloads may proceed without a grant.
+            if grant == nil, !tr_auth_open_route(request.method, request.path),
+               !(request.method == "GET" && request.path == "/api/files/download") {
+                return .error("Password required.", status: 401, code: "password-required", authRequired: true)
+            }
+        }
+        return await response(to: request, local: local, direct: false, origin: origin, clientIP: clientIP,
+                              hostHeader: host, grant: grant)
+    }
+
+    private func extractCookie(_ request: HTTPRequest, name: String) -> String? {
+        guard let cookieHeader = request.headers["cookie"] else { return nil }
+        for part in cookieHeader.split(separator: ";") {
+            let trimmed = part.trimmingCharacters(in: .whitespaces)
+            guard let eq = trimmed.firstIndex(of: "=") else { continue }
+            if trimmed[..<eq] == name {
+                return String(trimmed[trimmed.index(after: eq)...])
+            }
+        }
+        return nil
+    }
+
+    /// Writes a sign-in attempt or a sign-out to the access log. Only the outcome and the
+    /// caller's tailnet address are recorded, never what was typed.
+    private func recordSignIn(path: String, reply: HostResponse, peer: String?) {
+        guard let accessLog else { return }
+        if path == "/api/auth/logout" {
+            if reply.status == 200 { accessLog.record("logout", ["peer": peer]) }
+            return
+        }
+        if reply.status == 200 {
+            accessLog.record("login-ok", ["peer": peer])
+            return
+        }
+        // Attempts that did not sign in can be made without limit by any device on the
+        // tailnet, so they are counted rather than written one by one: otherwise they
+        // could fill the log and push earlier sign-ins out of it.
+        let code = ((try? JSONSerialization.jsonObject(with: reply.body)) as? [String: Any])?["code"] as? String
+        switch code {
+        case "password-invalid":
+            accessLog.recordRepeating("login-failed", ["peer": peer])
+        case "password-wait":
+            accessLog.recordRepeating(
+                "login-blocked", ["peer": peer, "retry-after": reply.headers["retry-after"]], ignoring: ["retry-after"])
+        case "password-unset":
+            accessLog.recordRepeating("login-refused", ["peer": peer, "reason": "no password is set on this host"])
+        default:
+            accessLog.recordRepeating("login-error", ["peer": peer, "status": String(reply.status), "code": code])
+        }
     }
 
     func originMatches(_ actual: String?, expected: String) -> Bool {
@@ -488,7 +596,7 @@ actor HostHTTPServer {
         return inlined.data(using: .utf8)!
     }
 
-    func response(to request: HTTPRequest, local: Bool, direct: Bool, origin: String, clientIP: String?, hostHeader: String?, inlineStatus: Bool = true) async -> HostResponse {
+    func response(to request: HTTPRequest, local: Bool, direct: Bool, origin: String, clientIP: String?, hostHeader: String?, inlineStatus: Bool = true, grant: RemoteGrant? = nil) async -> HostResponse {
         if request.path == "/api/files/upload" && request.method == "POST" {
             guard originMatches(request.headers["origin"], expected: origin) else {
                 return .error("Open this action from TailRemote.", status: 403)
@@ -515,8 +623,10 @@ actor HostHTTPServer {
                     directToken: token,
                     clientIP: clientIP,
                     hostHeader: hostHeader,
-                    query: request.query
+                    query: request.query,
+                    grant: grant
                 )
+                if let grant, !grant.valid { return .error("Authentication expired.", status: 401, code: "password-required", authRequired: true) }
                 return try await handler(input)
             } catch HTTPBodyError.payloadTooLarge {
                 return .error("Request body too large.", status: 413)
@@ -533,7 +643,9 @@ actor HostHTTPServer {
         }
         let url = webRoot.appendingPathComponent(resource.file)
         if let body = try? await HTTPFileIO.run({ try Data(contentsOf: url) }) {
-            if resource.file == "index.html", request.method == "GET", inlineStatus,
+            // Only the local UI may inline status: this path bypasses the remote password gate,
+            // so a tailnet viewer must sign in before any host status is sent.
+            if resource.file == "index.html", request.method == "GET", inlineStatus, local,
                let statusResp = try? await handler(HostRequest(
                    method: "GET",
                    path: "/api/status",

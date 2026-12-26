@@ -25,6 +25,13 @@ extension AppLanguage {
 
     // English-only technical/backend errors (AppLanguage.t falls back to "en" automatically).
     private static let englishOnlyStrings: [String: String] = [
+        "menu.password": "Remote Password…",
+        "password.info": "Viewers must enter this password to connect. Existing sessions are closed when it changes.",
+        "password.new": "New password",
+        "password.confirm": "Confirm password",
+        "password.save": "Save",
+        "password.cancel": "Cancel",
+        "password.invalid": "The passwords do not match or are empty. Try again.",
         "direct.noInterface": "No active network connection",
         "devices.errorTitle": "Could not load devices",
         "update.checkFailedTitle": "Update check failed",

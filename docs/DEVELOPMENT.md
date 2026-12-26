@@ -18,22 +18,17 @@ This builds `TailRemote.app`, installs it to `~/Applications/TailRemote.app`, an
 
 Settings are persisted in `~/Library/Application Support/TailRemote/settings.json`.
 
-### Windows
-Requires CMake 3.24+ and Visual Studio 2022 Build Tools. See [windows/README.md](../windows/README.md) for full Windows setup and build instructions:
-
-```powershell
-.\windows\build.ps1 -Architecture x64
-```
-
-### Omarchy / Arch Linux
-Requires CMake, Ninja, GCC, `wayland`, `wayland-protocols`, `libpipewire`, `wl-clipboard`, and `curl`:
+### Dependencies for the TailRTC C tests
+The bundled `tailrtc/.deps/mbedtls-min` build may fail on newer toolchains (missing headers). Install Mbed TLS 3 with Homebrew and point CMake at it:
 
 ```sh
-./tailrtc/scripts/build_mbedtls_min.sh
-cmake -S linux -B linux/build -G Ninja -DCMAKE_BUILD_TYPE=Release
-cmake --build linux/build
-ctest --test-dir linux/build --output-on-failure
+brew install cmake mbedtls@3
+cmake -S tailrtc -B build/tailrtc -DTAILRTC_BUILD_TESTS=ON -DTAILRTC_MBEDTLS_PREFIX=/opt/homebrew/opt/mbedtls@3
+cmake --build build/tailrtc -j
+ctest --test-dir build/tailrtc --output-on-failure
 ```
+
+Windows and Linux hosts are not part of this build.
 
 ### Slim WebRTC Source Build (macOS Benchmark / Receiver Harness Only)
 Production macOS, Windows, and Linux builds use the in-tree C `tailrtc/` engine. If you want to run the macOS head-to-head `MediaTransport` benchmark against libwebrtc M158 as a reference receiver:

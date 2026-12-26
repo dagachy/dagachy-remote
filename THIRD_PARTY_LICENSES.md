@@ -6,11 +6,13 @@ TailRemote links against the following third-party open-source library:
 
 | Component | Platform | License | Source |
 |---|---|---|---|
-| **Mbed TLS** | macOS, Windows | Apache-2.0 OR GPL-2.0-or-later | https://github.com/Mbed-TLS/mbedtls |
+| **Mbed TLS** | macOS | Apache-2.0 OR GPL-2.0-or-later | https://github.com/Mbed-TLS/mbedtls |
+| **Argon2** (reference implementation) | macOS | CC0 1.0 | https://github.com/P-H-C/phc-winner-argon2 |
+| **macism** (adapted request logic) | macOS | MIT | https://github.com/laishulu/macism |
 
 ### Optional Runtime Downloads (Not Bundled)
 
-- **Virtual Display Driver** (Windows, MIT, https://github.com/VirtualDrivers/Virtual-Display-Driver): optionally downloaded and installed on demand when the user enables virtual displays.
+None on macOS. The app does not download or install any third-party component at runtime.
 
 ---
 
@@ -52,3 +54,41 @@ LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
 NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
+
+---
+
+## macism
+
+`macos/Sources/TailRemote/Platform/InputSourceSwitcher.swift` adapts the request that makes the focused app switch its input source from macism (https://github.com/laishulu/macism):
+
+```text
+MIT License
+
+Copyright (c) 2023 https://github.com/laishulu
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+## Argon2
+
+The password verifier uses the portable reference implementation from
+[P-H-C/phc-winner-argon2](https://github.com/P-H-C/phc-winner-argon2/tree/f57e61e19229e23c4445b85494dbf7c07de721cb)
+under CC0 1.0. See [the upstream license](shared/auth/argon2/LICENSE).
+
+---

@@ -84,6 +84,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let serverPort: UInt16 = uiTestMode ? 0 : TSAccess.localPort
         let localKeyURL: URL? = uiTestMode ? nil : LocalKeyStore.defaultURL
         #else
+        let uiTestMode = false
         let serverPort: UInt16 = TSAccess.localPort
         let localKeyURL: URL? = LocalKeyStore.defaultURL
         #endif
@@ -99,6 +100,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         let resources = Bundle.main.resourceURL!.appendingPathComponent("Web")
         let transfer = host.transfer
+        // Only the tailnet is reached: the plain-HTTP LAN/VPN mode stays off.
+        host.directConfig.enabled = false
+        let accessLog: AccessLog? = uiTestMode ? nil : AccessLog.shared
         server = HostHTTPServer(
             webRoot: resources,
             port: serverPort,
@@ -123,8 +127,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     return (entry.url, entry.name)
                 }
             },
-            localKeyURL: localKeyURL
+            localKeyURL: localKeyURL,
+            passwordSettingsURL: SettingsStore.defaultURL,
+            onRevocation: { [host] in await host.media.closeRevokedViewers() },
+            accessLog: accessLog
         )
+        host.media.accessLog = accessLog
+        accessLog?.record("host-started", [
+            "version": Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String
+        ])
+        // Ends remote sessions whose password sign-in was ended by a sign-out or a change.
+        Task { [weak host] in
+            while let host, !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                if host.media.sessionCount > 0 { host.media.closeRevokedViewers() }
+            }
+        }
         host.onDirectConfigChanged = { [server] config, done in
             guard let server else { done(nil); return }
             Task {
@@ -366,6 +384,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         menu.addItem(.separator())
         menu.addItem(withTitle: AppLanguage.t("menu.open"), action: #selector(openMainWindow), keyEquivalent: ",").target = self
+        menu.addItem(withTitle: AppLanguage.t("menu.password"), action: #selector(changePassword), keyEquivalent: "").target = self
         if host.networkError != nil {
             menu.addItem(withTitle: AppLanguage.t("menu.connectTailscale"), action: #selector(connectAgain), keyEquivalent: "").target = self
         }
@@ -387,6 +406,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         menu.addItem(.separator())
         menu.addItem(withTitle: AppLanguage.t("menu.trayQuit"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+    }
+
+    @objc private func changePassword() {
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.messageText = AppLanguage.t("menu.password")
+        alert.informativeText = AppLanguage.t("password.info")
+        let first = NSSecureTextField(frame: NSRect(x: 0, y: 34, width: 300, height: 25))
+        let second = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 300, height: 25))
+        first.placeholderString = AppLanguage.t("password.new")
+        second.placeholderString = AppLanguage.t("password.confirm")
+        let fields = NSView(frame: NSRect(x: 0, y: 0, width: 300, height: 59))
+        fields.addSubview(first)
+        fields.addSubview(second)
+        first.nextKeyView = second
+        alert.accessoryView = fields
+        alert.window.initialFirstResponder = first
+        alert.addButton(withTitle: AppLanguage.t("password.save"))
+        alert.addButton(withTitle: AppLanguage.t("password.cancel"))
+        while alert.runModal() == .alertFirstButtonReturn {
+            guard !first.stringValue.isEmpty,
+                  first.stringValue.utf8.elementsEqual(second.stringValue.utf8),
+                  let record = RemotePassword.verifier(for: first.stringValue) else {
+                alert.informativeText = AppLanguage.t("password.invalid")
+                continue
+            }
+            first.stringValue = ""
+            second.stringValue = ""
+            Task {
+                do {
+                    try await server.setPassword(record)
+                } catch { NSAlert(error: error).runModal() }
+            }
+            break
+        }
     }
 
     @objc private func checkForUpdates() {

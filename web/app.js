@@ -1,4 +1,4 @@
-import { api, readStorage, writeStorage } from './api.js';
+import { api, logout, readStorage, sessionHeaders, writeStorage } from './api.js';
 import { setAudioOffer } from './codec.js';
 import { resolveOfferMaxSize, sameOfferMaxSize, viewerMatchTarget } from './display-mode.js';
 import { installDisplaySwitcher } from './display-switcher.js';
@@ -313,6 +313,7 @@ function startViewer() {
     session.setSuppressAutoReconnect(true);
     try {
       const status = await api('/api/status');
+      $('logout').hidden = !Object.keys(sessionHeaders()).length;
       if (!isSelectionCurrent(generation)) return;
       host = status;
       if (overlay.completedUpdateVersion && status.update?.current !== overlay.completedUpdateVersion) {
@@ -462,6 +463,7 @@ function startViewer() {
       const gen = selectionGeneration;
       try {
         const status = await api('/api/status');
+        $('logout').hidden = !Object.keys(sessionHeaders()).length;
         if (getCurrent() !== activeSession || !isSelectionCurrent(gen)) return;
         host = status;
         const next = display ? status.displays.find((d) => d.id === display.id) : null;
@@ -665,9 +667,15 @@ function startViewer() {
   });
 
   window.addEventListener('popstate', load);
+  $('logout').onclick = () => {
+    session.stopSession();
+    logout();
+    location.reload();
+  };
   window.addEventListener('pagehide', () => {
     beginSelection();
     session.retireOnPageHide();
+    logout();
   });
   window.addEventListener('pageshow', (event) => {
     if (event.persisted) load();

@@ -185,6 +185,8 @@ class Diagnostics:
     console_errors: list[str] = field(default_factory=list)
     page_errors: list[str] = field(default_factory=list)
     http_errors: list[str] = field(default_factory=list)
+    # Set when a password is used: a /api/status 401 before sign-in is the expected challenge.
+    expect_login: bool = False
     lock: threading.Lock = field(default_factory=threading.Lock)
 
     def handle_event(self, method: str, params: dict[str, Any]) -> None:
@@ -215,7 +217,8 @@ class Diagnostics:
             if _is_extension_url(url):
                 return
             status = int(resp.get("status") or 0)
-            if status >= 400:
+            expected = self.expect_login and status == 401 and url.endswith("/api/status")
+            if status >= 400 and not expected:
                 with self.lock:
                     self.http_errors.append(f"HTTP {status} {url}")
 
