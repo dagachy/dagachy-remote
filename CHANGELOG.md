@@ -3,6 +3,10 @@
 All notable changes to TailRemote are documented in this file.
 Each release section is the single source of truth for GitHub Release notes (extracted via `python3 scripts/extract-changelog.py <version>`).
 
+## Unreleased (Windows)
+
+- Restore the Windows host with password sign-in (`tailremote password`). LAN / VPN mode and automatic updates are disabled on it.
+
 ## Unreleased
 
 macOS-only fork. Features ported from CokacRemote 1.4.10.
