@@ -42,6 +42,17 @@
 
 <br />
 
+## Downloads · 다운로드 (dagachy build)
+
+| Platform | Download |
+| :--- | :--- |
+| **Windows** 10 / 11 (x64) | [Setup .exe](https://github.com/dagachy/dagachy-remote/releases/download/v2.5.0-dagachy.1/TailRemote-2.5.0-windows-x64-setup.exe) · [Portable .zip](https://github.com/dagachy/dagachy-remote/releases/download/v2.5.0-dagachy.1/TailRemote-2.5.0-windows-x64.zip) |
+| **Android** | [APK](https://github.com/dagachy/dagachy-remote/releases/download/v2.5.0-dagachy.1/TailRemote-2.5.0-android.apk) |
+
+These builds require a remote password and work over Tailscale only. Source: [`windows-host`](https://github.com/dagachy/dagachy-remote/tree/windows-host) · [`android-host`](https://github.com/dagachy/dagachy-remote/tree/android-host). The download links further below are the original upstream builds.
+
+<br />
+
 ## Real-World Benchmark
 
 <div align="center">
