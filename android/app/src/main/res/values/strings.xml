@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">TailRemote</string>
+    <string name="accessibility_description">Lets a signed-in TailRemote viewer tap, swipe and type on this device.</string>
+    <string name="password_hint">Remote password (8+ characters)</string>
+    <string name="save_password">Save password</string>
+    <string name="password_saved">Password saved</string>
+    <string name="password_saved_stopped">Password saved. Sharing stopped; start it again.</string>
+    <string name="password_rule">Use a password of at least 8 characters.</string>
+    <string name="password_first">Save a remote password first.</string>
+    <string name="open_accessibility">Enable input control (Accessibility)</string>
+    <string name="accessibility_on">Input control: on</string>
+    <string name="start">Start sharing</string>
+    <string name="stop">Stop sharing</string>
+    <string name="stopped">Not sharing</string>
+    <string name="sharing">This screen is shared with TailRemote</string>
+    <string name="need_tailscale">Turn on Tailscale on this device.</string>
+    <string name="open_at">Open on another device:\n%1$s</string>
+</resources>

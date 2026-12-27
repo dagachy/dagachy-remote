@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="accessibility_description">로그인한 TailRemote 뷰어가 이 기기를 터치하고 입력할 수 있게 합니다.</string>
+    <string name="password_hint">원격 접속 암호 (8자 이상)</string>
+    <string name="save_password">암호 저장</string>
+    <string name="password_saved">암호를 저장했습니다</string>
+    <string name="password_saved_stopped">암호를 저장했습니다. 화면 공유가 중지됐으니 다시 시작하세요.</string>
+    <string name="password_rule">암호는 8자 이상이어야 합니다.</string>
+    <string name="password_first">먼저 원격 접속 암호를 저장하세요.</string>
+    <string name="open_accessibility">입력 제어 켜기 (접근성)</string>
+    <string name="accessibility_on">입력 제어: 켜짐</string>
+    <string name="start">화면 공유 시작</string>
+    <string name="stop">화면 공유 중지</string>
+    <string name="stopped">공유하지 않는 중</string>
+    <string name="sharing">TailRemote로 화면을 공유하는 중</string>
+    <string name="need_tailscale">이 기기에서 Tailscale을 켜세요.</string>
+    <string name="open_at">다른 기기에서 여세요:\n%1$s</string>
+</resources>

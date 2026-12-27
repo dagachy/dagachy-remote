@@ -35,6 +35,7 @@ export function installTouchInput({
   onHardwareKey,
   onProxyBlur,
   isCapturingPaste,
+  getHost,
 }) {
   const { latched } = state;
   const mouseDock = document.getElementById('mouseDock');
@@ -753,6 +754,7 @@ export function installTouchInput({
     onHardwareKey,
     onProxyBlur,
     isCapturingPaste,
+    getHost,
   });
 
   return {

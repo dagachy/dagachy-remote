@@ -84,8 +84,13 @@ export function logout() {
   fetch('/api/auth/logout', { method: 'POST', headers, keepalive: true, redirect: 'error' }).catch(() => {});
 }
 
+// The Android host has no HTTPS front end. It serves only its Tailscale address
+// (100.64.0.0/10), where WireGuard already encrypts the password in transit.
+// Its MagicDNS name (device.tailnet.ts.net) resolves to that same address.
+const TAILNET_HOST = /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])(\.\d{1,3}){2}$|^127\.0\.0\.1$|^[a-z0-9-]+\.[a-z0-9-]+\.ts\.net$/;
+
 export async function login(password) {
-  if (location.protocol !== 'https:') throw new Error('HTTPS required');
+  if (location.protocol !== 'https:' && !TAILNET_HOST.test(location.hostname)) throw new Error('HTTPS required');
   logout();
   const attempt = generation;
   const response = await fetch('/api/auth/password', {

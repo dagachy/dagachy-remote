@@ -80,3 +80,44 @@ test('erasing a whole composition erases it on the host', () => {
   kb.compose('');
   assert.equal(kb.host(), '');
 });
+
+test('a desktop viewer composes locally only for an Android host', () => {
+  setNavigator('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)', 0);
+  globalThis.document = { activeElement: null, getElementById: () => null };
+  for (const [platform, proxied] of [['android', true], ['macos', false]]) {
+    const listeners = new Map();
+    const keys = [];
+    let focused = false;
+    let sent = '';
+    const field = {
+      value: '',
+      addEventListener: (type, fn) => listeners.set(type, fn),
+      setSelectionRange() {},
+      setAttribute() {},
+      focus() { focused = true; },
+      blur() {},
+    };
+    const keyboard = installSoftKeyboard({
+      stage: { addEventListener: (type, fn) => listeners.set('stage-' + type, fn), contains: () => false },
+      touchViewer: false,
+      softKeyboard: field,
+      latched: new Set(),
+      modifiers: () => 0,
+      send: (message) => { sent += message.text; },
+      keyTap() {},
+      onHardwareKey: (event) => keys.push(event.key),
+      getHost: () => ({ platform }),
+    });
+    listeners.get('stage-focus')();
+    assert.equal(focused, proxied);
+    assert.equal(keyboard.usesInputProxy(), proxied);
+    for (const event of [{ key: 'Process', keyCode: 229 }, { key: 'HangulMode' }, { key: 'a', keyCode: 65 }])
+      listeners.get('keydown')({ type: 'keydown', ...event });
+    assert.deepEqual(keys, proxied ? ['a'] : []);
+    if (proxied) {
+      field.value = '\u200b한';
+      listeners.get('input')({ isComposing: true });
+      assert.equal(sent, '한');
+    }
+  }
+});

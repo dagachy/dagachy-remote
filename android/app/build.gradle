@@ -1,0 +1,48 @@
+plugins { id 'com.android.application' }
+
+// The viewer is the same web/ directory the desktop hosts serve.
+def webAssets = layout.buildDirectory.dir('generated/webAssets')
+tasks.register('copyWeb', Copy) {
+    from "${rootDir}/../web"
+    into webAssets.map { it.dir('web') }
+}
+
+// The release key stays outside the repository.
+def signing = new Properties()
+def signingFile = new File(System.getProperty('user.home'), '.android/tailremote-release.properties')
+if (signingFile.exists()) signingFile.withInputStream { signing.load(it) }
+
+android {
+    namespace 'com.dagachy.tailremote'
+    compileSdk 35
+    ndkVersion '27.2.12479018'
+
+    defaultConfig {
+        applicationId 'com.dagachy.tailremote'
+        minSdk 28
+        targetSdk 35
+        versionCode 1
+        versionName '2.5.0'
+        ndk { abiFilters 'arm64-v8a', 'armeabi-v7a' }
+    }
+    if (signingFile.exists()) {
+        signingConfigs {
+            release {
+                storeFile file(signing.storeFile)
+                storePassword signing.password
+                keyAlias 'tailremote'
+                keyPassword signing.password
+            }
+        }
+        buildTypes { release { signingConfig signingConfigs.release } }
+    }
+    externalNativeBuild { cmake { path 'src/main/cpp/CMakeLists.txt' } }
+    sourceSets { main { assets.srcDirs += webAssets.get().asFile } }
+    buildFeatures { buildConfig true }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+preBuild.dependsOn 'copyWeb'

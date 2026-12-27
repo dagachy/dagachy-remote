@@ -374,6 +374,8 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
     if (!p || !buttonBits[event.button]) return;
     event.preventDefault();
     stage.focus({ preventScroll: true });
+    // A stage that already has focus gets no focus event, so hand over to the proxy here.
+    if (usesInputProxy()) focusInputProxy();
     state.pos = p;
     pointer('down', event.button, modifiers(event), event.detail);
   });
@@ -571,7 +573,7 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
     if (connectionEl && !connectionEl.hidden) return;
     if (panelEl?.open) return;
     if (event.type === 'keydown') {
-      if (isAndroidTouch) focusInputProxy();
+      if (usesInputProxy()) focusInputProxy();
       else stage.focus?.({ preventScroll: true });
     }
     hardwareKey(event);
@@ -583,7 +585,7 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
   window.addEventListener('paste', (event) => {
     if (!onBeforePaste || !pendingPaste) return;
     const active = document.activeElement;
-    if (active !== stage && !stage.contains(active) && !(isAndroidTouch && active === softKeyboard)) return;
+    if (active !== stage && !stage.contains(active) && !(usesInputProxy() && active === softKeyboard)) return;
     event.preventDefault();
     pendingPaste.resolve(extractClipboardData(event.clipboardData));
   });
@@ -602,6 +604,7 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
     isSoftKeyboardOpen,
     focusInputProxy,
     isAndroidProxy,
+    usesInputProxy,
     setOnSoftKeyboardStateChange,
   } = installTouchInput({
     stage,
@@ -629,6 +632,7 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
     onHardwareKey: hardwareKey,
     onProxyBlur: () => releaseAll(),
     isCapturingPaste: () => capturingPaste,
+    getHost,
   });
   flushPendingTapRef = flushPendingTap;
 
@@ -676,7 +680,7 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
   window.addEventListener('blur', () => releaseAll());
   stage.addEventListener('blur', (event) => {
     const target = event?.relatedTarget || document.activeElement;
-    if (capturingPaste || (isAndroidTouch && (target === softKeyboard || target === stage || stage.contains?.(target)))) return;
+    if (capturingPaste || (usesInputProxy() && (target === softKeyboard || target === stage || stage.contains?.(target)))) return;
     flushPendingTap();
     const surviving = queuedTaps.splice(0);
     releaseAll();

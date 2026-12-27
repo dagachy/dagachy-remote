@@ -374,9 +374,13 @@ export function installSoftKeyboard({
   onHardwareKey,
   onProxyBlur,
   isCapturingPaste,
+  getHost,
 }) {
   const spacer = '\u200b';
   const androidProxy = isAndroidTouchDevice(touchViewer);
+  // An Android host types key events straight into the field, past its own IME. So a desktop
+  // viewer composes (Hangul, for one) in the hidden field with its local IME and sends text.
+  const proxying = () => androidProxy || (!touchViewer && getHost?.()?.platform === 'android');
   let compositionTimer = 0;
   let compositionCancelled = false;
   let composing = false;
@@ -426,7 +430,7 @@ export function installSoftKeyboard({
   }
 
   function focusProxy() {
-    if (!androidProxy || !softKeyboard || softKbOpen || isCapturingPaste?.()) return false;
+    if (!proxying() || !softKeyboard || softKbOpen || isCapturingPaste?.()) return false;
     const panelEl = document.getElementById?.('panel');
     const connEl = document.getElementById?.('connection');
     if (panelEl?.open || (connEl && !connEl.hidden)) return false;
@@ -455,6 +459,8 @@ export function installSoftKeyboard({
   if (androidProxy && softKeyboard) {
     setInputMode('none');
     resetField();
+  }
+  if (softKeyboard) {
     stage.addEventListener('focus', () => {
       if (!softKbOpen && !isCapturingPaste?.()) focusProxy();
     });
@@ -529,7 +535,7 @@ export function installSoftKeyboard({
     if (event.isComposing) {
       // A physical keyboard on Android types through composition and may not commit a word
       // for a long time, so send it as it is typed. The on-screen keyboard shows its own text.
-      if (androidProxy && !softKbOpen && !compositionCancelled && !latched.size) {
+      if (proxying() && !softKbOpen && !compositionCancelled && !latched.size) {
         streamText(softKeyboard.value.replace(/^\u200b/, ''));
       }
       return;
@@ -560,7 +566,7 @@ export function installSoftKeyboard({
   softKeyboard.addEventListener('blur', (event) => {
     if (switchingMode) return;
     cancelSoftKeyboard();
-    if (androidProxy) {
+    if (proxying()) {
       if (softKbOpen) {
         softKbOpen = false;
         setInputMode('none');
@@ -572,8 +578,11 @@ export function installSoftKeyboard({
       }
     }
   });
-  if (androidProxy && onHardwareKey) {
+  if (softKeyboard && onHardwareKey) {
     const onProxyKey = (event) => {
+      if (!proxying()) return;
+      // The local IME owns this key.
+      if (event.key === 'HangulMode') return;
       const isModKey =
         event.key === 'Shift' || event.key === 'Control' || event.key === 'Alt' || event.key === 'Meta';
       if (event.type === 'keydown' && !isModKey) {
@@ -651,6 +660,7 @@ export function installSoftKeyboard({
     isSoftKeyboardOpen: () => (androidProxy ? softKbOpen : document.activeElement === softKeyboard),
     focusInputProxy: focusProxy,
     isAndroidProxy: () => androidProxy,
+    usesInputProxy: proxying,
     setOnSoftKeyboardStateChange(fn) {
       onOpenChange = fn;
     },
